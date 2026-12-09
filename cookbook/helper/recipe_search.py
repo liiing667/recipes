@@ -229,26 +229,35 @@ class RecipeSearch:
         self._text_config = _build_text_search_config(self._params.query, self._prefs)
 
     def get_queryset(self, queryset):
+        return self._build_queryset(queryset, include_scores=True, apply_order=True)
+
+    def get_count_queryset(self, queryset):
+        # Pagination counts only need the filtered recipe identity set.  Keeping the
+        # relevance aggregates out of the count query avoids wrapping the scored,
+        # grouped page query in another COUNT(DISTINCT ...) subquery.
+        return self._build_queryset(queryset, include_scores=False, apply_order=False).values('pk')
+
+    def _build_queryset(self, queryset, *, include_scores, apply_order):
         params = self._params
         qs = queryset
         user, space = self._request.user, self._request.space
 
-        orderby = self._build_sort_order()
+        orderby = self._build_sort_order() if apply_order else []
 
         # Sort-only annotations (idempotent — filter methods below won't duplicate)
-        if _sort_includes(orderby, 'rating'):
+        if apply_order and _sort_includes(orderby, 'rating'):
             qs = qs.with_rating(user)
-        if _sort_includes(orderby, 'lastcooked'):
+        if apply_order and _sort_includes(orderby, 'lastcooked'):
             qs = qs.with_last_cooked(user, space)
-        if _sort_includes(orderby, 'lastviewed'):
+        if apply_order and _sort_includes(orderby, 'lastviewed'):
             qs = qs.with_last_viewed(user, space)
-        if _sort_includes(orderby, 'favorite'):
+        if apply_order and _sort_includes(orderby, 'favorite'):
             qs = qs.with_favorite(user, space)
-        if _sort_includes(orderby, 'times_cooked'):  # <- Added "time_cooked"
+        if apply_order and _sort_includes(orderby, 'times_cooked'):  # <- Added "time_cooked"
             qs = qs.with_times_cooked(user, space)
-        if params.num_recent:
+        if apply_order and params.num_recent:
             qs = qs.with_recent(user, space, params.num_recent)
-        if params.new:
+        if apply_order and params.new:
             qs = qs.with_new_flag()
 
         # Annotation + filter methods
@@ -297,9 +306,11 @@ class RecipeSearch:
                 qs = qs.cookable(household, shopping_users, missing=params.makenow)
 
         # Text search
-        qs = qs.by_text(self._text_config)
+        qs = qs.by_text(self._text_config, annotate_scores=include_scores)
 
-        return qs.distinct().order_by(*_finalize_ordering(orderby))
+        if apply_order:
+            return qs.distinct().order_by(*_finalize_ordering(orderby))
+        return qs.distinct()
 
     def _build_sort_order(self):
         params = self._params

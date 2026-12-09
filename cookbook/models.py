@@ -738,7 +738,10 @@ class Keyword(ExportModelOperationsMixin('keyword'), TreeModel, PermissionModelM
         constraints = [
             models.UniqueConstraint(fields=['space', 'name'], name='kw_unique_name_per_space')
         ]
-        indexes = (Index(fields=['id', 'name']),)
+        indexes = (
+            Index(fields=['id', 'name']),
+            GinIndex(fields=['name'], opclasses=['gin_trgm_ops'], name='cb_keyword_name_trgm_gin'),
+        )
         ordering = ('name',)
 
 
@@ -905,6 +908,7 @@ class Food(ExportModelOperationsMixin('food'), TreeModel, PermissionModelMixin):
         indexes = (
             Index(fields=['id']),
             Index(fields=['name']),
+            GinIndex(fields=['name'], opclasses=['gin_trgm_ops'], name='cb_food_name_trgm_gin'),
         )
         ordering = ('name',)
 
@@ -987,7 +991,10 @@ class Step(ExportModelOperationsMixin('step'), models.Model, PermissionModelMixi
 
     class Meta:
         ordering = ['order', 'pk']
-        indexes = (GinIndex(fields=["search_vector"]),)
+        indexes = (
+            GinIndex(fields=["search_vector"]),
+            GinIndex(fields=['instruction'], opclasses=['gin_trgm_ops'], name='cb_step_instr_trgm_gin'),
+        )
 
 
 class PropertyType(models.Model, PermissionModelMixin, MergeModelMixin):
@@ -1145,6 +1152,8 @@ class Recipe(ExportModelOperationsMixin('recipe'), models.Model, PermissionModel
             GinIndex(fields=["desc_search_vector"]),
             Index(fields=['id']),
             Index(fields=['name']),
+            GinIndex(fields=['name'], opclasses=['gin_trgm_ops'], name='cb_recipe_name_trgm_gin'),
+            GinIndex(fields=['description'], opclasses=['gin_trgm_ops'], name='cb_recipe_desc_trgm_gin'),
         )
         ordering = ('name',)
 

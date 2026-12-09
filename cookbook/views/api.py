@@ -27,6 +27,7 @@ from django.contrib.postgres.search import TrigramSimilarity
 from django.core.cache import caches
 from django.core.exceptions import FieldError, ValidationError
 from django.core.files import File
+from django.core.paginator import InvalidPage
 from django.db import DEFAULT_DB_ALIAS
 from django.db.models import Case, Count, Exists, OuterRef, ProtectedError, Q, Subquery, Value, When, QuerySet
 from django.db.models import Prefetch
@@ -54,7 +55,7 @@ from rest_framework import decorators, status, viewsets
 from rest_framework import mixins
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.exceptions import APIException, PermissionDenied
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import MultiPartParser
 from rest_framework.renderers import JSONRenderer, TemplateHTMLRenderer, BaseRenderer
@@ -1716,10 +1717,37 @@ class RecipePagination(PageNumberPagination):
     page_size_query_param = 'page_size'
     max_page_size = 100
 
-    def paginate_queryset(self, queryset, request, view=None):
+    def paginate_queryset(self, queryset, request, view=None, count_queryset=None):
         if queryset is None:
             raise Exception
-        return super().paginate_queryset(queryset, request, view)
+
+        self.request = request
+        page_size = self.get_page_size(request)
+        if not page_size:
+            return None
+
+        paginator = self.django_paginator_class(queryset, page_size)
+        if count_queryset is not None:
+            # The page query carries relevance aggregates and grouping.  Count the
+            # equivalent identity-only filter set instead of counting the scored
+            # projection through Django's aggregate-subquery wrapper.
+            paginator.count = count_queryset.count()
+
+        page_number = request.query_params.get(self.page_query_param, 1)
+        if page_number in self.last_page_strings:
+            page_number = paginator.num_pages
+
+        try:
+            self.page = paginator.page(page_number)
+        except InvalidPage as exc:
+            msg = self.invalid_page_message.format(page_number=page_number, message=str(exc))
+            raise NotFound(msg)
+
+        if paginator.num_pages > 1 and self.template is not None:
+            # The browsable API should display pagination controls.
+            self.display_page_controls = True
+
+        return list(self.page)
 
     def get_paginated_response(self, data):
         return Response(OrderedDict([('count', self.page.paginator.count), ('next', self.get_next_link()),
@@ -1835,13 +1863,33 @@ class RecipeViewSet(LoggingMixin, viewsets.ModelViewSet, DeleteRelationMixing):
         params = {x: self.request.GET.get(x) if len({**self.request.GET}[x]) == 1 else self.request.GET.getlist(x) for x
                   in list(self.request.GET)}
         search = RecipeSearch(self.request, **params)
-        self.queryset = search.get_queryset(self.queryset).prefetch_related('keywords', 'cooklog_set')
+        self._recipe_search = search
+        self._recipe_count_queryset = search.get_count_queryset(self.queryset)
+        self.queryset = (
+            search.get_queryset(self.queryset)
+            .select_related('created_by')
+            .prefetch_related('keywords', 'cooklog_set')
+        )
         return self.queryset
 
     def list(self, request, *args, **kwargs):
         if self.request.GET.get('debug', False) and settings.DEBUG and request.user.is_superuser:
             return JsonResponse({'new': str(self.get_queryset().query), })
-        return super().list(request, *args, **kwargs)
+
+        queryset = self.filter_queryset(self.get_queryset())
+        pagination = self.pagination_class()
+        page = pagination.paginate_queryset(
+            queryset,
+            request,
+            self,
+            count_queryset=getattr(self, '_recipe_count_queryset', None),
+        )
+        if page is None:
+            serializer = self.get_serializer(queryset, many=True)
+            return Response(serializer.data)
+
+        serializer = self.get_serializer(page, many=True)
+        return pagination.get_paginated_response(serializer.data)
 
     def get_serializer_class(self):
         if self.action == 'list':
